@@ -4,6 +4,7 @@
 
 - 合入上游 `v0.2.26`（`9494105c7e350937a61bd78b3f913a5a10867f58`），fork 版本更新为 `0.2.26-dev`。
 - 代理列表同时提供 fork 的时区和上游新增的探测时间。Codex 原生账号和会话处理沿用此前的 fork 实现。
+- 原生 Responses 透传 Codex 流式协商头，WebSocket 按实际握手值复用连接。工具历史保留合法的 `ctco_` item ID。Codex `0.172.0` 起接收原生过载码和上游 `Retry-After`。
 
 ## v0.2.25
 

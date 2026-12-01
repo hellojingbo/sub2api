@@ -806,6 +806,7 @@ type UpstreamFailoverError struct {
 	ClientStatusCode         int
 	ClientMessage            string
 	StreamFailedFrame        *OpenAIStreamFailedFrame // 触发本次 failover 的流内 failed/error 帧；耗尽时用于错误透传规则匹配
+	firstPartyOpenAI         bool                     // 原生 Codex 可使用 OpenAI 服务端的退避语义
 }
 
 func (e *UpstreamFailoverError) Error() string {

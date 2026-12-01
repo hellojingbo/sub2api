@@ -223,7 +223,7 @@ func TestShouldStripOpenAIResponsesInputItemID_Reasoning(t *testing.T) {
 		{"web search ws id", "web_search_call", "ws_001", false},
 		{"web search item id", "web_search_call", "item_001", true},
 		{"custom output fc id", "custom_tool_call_output", "fc_001", false},
-		{"custom output ctco id", "custom_tool_call_output", "ctco_001", true},
+		{"custom output ctco id", "custom_tool_call_output", "ctco_001", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -261,8 +261,8 @@ func TestSanitizeOpenAIResponsesInputItemIDs_AllocationGrowthIsLinear(t *testing
 func TestNormalizeOpenAIResponsesWebSocketCompatibilityBodyPreservesOpaqueReferences(t *testing.T) {
 	body := []byte(`{"type":"response.create","input":[
 		{"type":"custom_tool_call","id":"ctc_call","call_id":"call_custom","name":"apply_patch","input":"patch"},
-		{"type":"custom_tool_call_output","id":"ctco_bad","call_id":"call_custom","output":"done"},
-		{"type":"item_reference","id":"ctco_bad"},
+		{"type":"custom_tool_call_output","id":"ctco_kept","call_id":"call_custom","output":"done"},
+		{"type":"item_reference","id":"ctco_kept"},
 		{"type":"future_item","id":"item_future","payload":"keep"}
 	]}`)
 
@@ -274,12 +274,12 @@ func TestNormalizeOpenAIResponsesWebSocketCompatibilityBodyPreservesOpaqueRefere
 			}, false)
 
 			require.NoError(t, err)
-			require.True(t, changed)
+			require.False(t, changed)
 			require.Len(t, gjson.GetBytes(normalized, "input").Array(), 4)
 			require.Equal(t, "ctc_call", gjson.GetBytes(normalized, "input.0.id").String())
 			require.Equal(t, "call_custom", gjson.GetBytes(normalized, "input.1.call_id").String())
-			require.False(t, gjson.GetBytes(normalized, "input.1.id").Exists())
-			require.Equal(t, "ctco_bad", gjson.GetBytes(normalized, "input.2.id").String())
+			require.Equal(t, "ctco_kept", gjson.GetBytes(normalized, "input.1.id").String())
+			require.Equal(t, "ctco_kept", gjson.GetBytes(normalized, "input.2.id").String())
 			require.Equal(t, "item_future", gjson.GetBytes(normalized, "input.3.id").String())
 
 			second, changedAgain, err := normalizeOpenAIResponsesWebSocketCompatibilityBody(normalized, &Account{

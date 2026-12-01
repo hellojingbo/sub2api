@@ -255,6 +255,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	failedMessage := ""
 	clientOutputStarted := false
 	codexFailureTerminal := account != nil && account.IsOpenAIOAuthLike()
+	nativeCapacityErrors := usesFirstPartyOpenAIResponses(account) && acceptsNativeCodexCapacityErrors(c)
 	upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
 	var streamEarlyErr error
 	terminalFailurePending := false
@@ -383,9 +384,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			s.handleOpenAIStreamTerminalAccountSideEffects(c, account, bareErrorPayload, failedMessage, resp.Header, mappedModel)
 			bareErrorAccountSideEffectsPending = false
 		}
-		if codexFailureTerminal && sawBareError && !sawResponseFailed && !clientDisconnected {
+		if codexFailureTerminal && sawBareError && !sawResponseFailed && !failureDelivered && !clientDisconnected {
 			applyAttemptResponseHeaders()
-			if _, err := writePendingString(buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, failedMessage)); err != nil {
+			if _, err := writePendingString(buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, failedMessage, resp.Header)); err != nil {
 				handlePendingWriteError(err)
 			} else {
 				failureDelivered = true
@@ -529,7 +530,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				writeKeepaliveDirect(line + "\n")
 				return
 			}
-			if codexFailureTerminal && sawBareError && !sawResponseFailed &&
+			if codexFailureTerminal && sawBareError && !sawResponseFailed && !failureDelivered &&
 				(eventType == "response.completed" || eventType == "response.done") {
 				// A later successful terminal is authoritative over a pending bare
 				// error. Keep its usage and terminal visible to the client.
@@ -557,6 +558,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				responseID = extractOpenAIResponseIDFromJSONBytes(dataBytes)
 			}
 			forceFlushFailedEvent := false
+			nativeBareCapacityError := nativeCapacityErrors && isBareCodexCapacityError(dataBytes, eventType)
 			if !capacityFailoverSuppressedLogged && account != nil && account.Platform == PlatformOpenAI &&
 				(eventType == "error" || eventType == "response.failed") &&
 				openAIStreamClientOutputStarted(c, clientOutputStarted) &&
@@ -569,7 +571,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				if codexFailureTerminal && eventType == "error" {
 					sawBareError = true
 					bareErrorPayload = append(bareErrorPayload[:0], dataBytes...)
-					suppressCurrentEvent = true
+					suppressCurrentEvent = !nativeBareCapacityError
 				} else if codexFailureTerminal && eventType == "response.failed" {
 					sawResponseFailed = true
 				}
@@ -651,7 +653,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				forceFlushFailedEvent = true
 				sawFailedEvent = true
-				terminalFailurePending = !codexFailureTerminal || eventType == "response.failed"
+				terminalFailurePending = !codexFailureTerminal || eventType == "response.failed" || nativeBareCapacityError
 			}
 			if normalizedData, normalized := normalizeCompletedImageGenerationStatus(dataBytes); normalized {
 				dataBytes = normalizedData
@@ -707,6 +709,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				dataBytes,
 				eventType,
 				openAIStreamClientOutputStarted(c, clientOutputStarted),
+				nativeCapacityErrors,
 			); sanitized {
 				dataBytes = sanitizedData
 				data = string(sanitizedData)
@@ -753,7 +756,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 
 			// 写入客户端（客户端断开后继续 drain 上游）
 			if !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
-				shouldFlush := queueDrained && (clientOutputStarted || startsClientOutput)
+				if codexFailureTerminal && nativeBareCapacityError && pendingSSEEventType == "error" {
+					// The event line was held until its data could be classified.
+					line = "event: error\n" + line
+				}
+				shouldFlush := nativeBareCapacityError || queueDrained && (clientOutputStarted || startsClientOutput)
 				if firstTokenMs == nil && startsVisibleOutput {
 					// 保证首个 token 事件尽快出站，避免影响 TTFT。
 					shouldFlush = true
@@ -875,7 +882,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// Terminal 事件完整写出后直接结束，不等上游 EOF（见下方异步循环同款说明）。
 			// Codex bare error 序列（error 后可能跟 response.failed 或翻盘的 completed）
 			// 必须继续读取，不适用提前结束。
-			if sawTerminalEvent && !eventInProgress && (!codexFailureTerminal || !sawBareError) {
+			if sawTerminalEvent && !eventInProgress && (!codexFailureTerminal || !sawBareError ||
+				(nativeCapacityErrors && failureDelivered && terminalEventType != "error")) {
 				return finalizeStream()
 			}
 		}
@@ -970,7 +978,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// 靠 keepalive 维持，白白拉长尾延迟。usage 已在 terminal 事件中解析。
 			// Codex bare error 序列（error 后可能跟 response.failed 或翻盘的 completed）
 			// 必须继续读取，不适用提前结束。
-			if sawTerminalEvent && !eventInProgress && (!codexFailureTerminal || !sawBareError) {
+			if sawTerminalEvent && !eventInProgress && (!codexFailureTerminal || !sawBareError ||
+				(nativeCapacityErrors && failureDelivered && terminalEventType != "error")) {
 				_ = resp.Body.Close()
 				return finalizeStream()
 			}
@@ -1953,7 +1962,7 @@ func extractOpenAISSEErrorMessage(payload []byte) string {
 // buildOpenAIResponseFailedSSE synthesizes the response.failed terminal for a
 // stream that ended on a bare error. created_at and sequence_number are always
 // written: strict clients (grok-build, Codex) reject the frame without them.
-func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, source []byte, fallbackMessage string) string {
+func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, source []byte, fallbackMessage string, headers http.Header) string {
 	responseID = strings.TrimSpace(responseID)
 	if responseID == "" {
 		responseID = "resp_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -1979,6 +1988,9 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	errorBody := gin.H{"code": code, "message": message}
 	if errorType != "" {
 		errorBody["type"] = errorType
+	}
+	if retryAfter := codexStreamRetryAfter(source, headers); retryAfter != "" {
+		errorBody["headers"] = map[string]string{"Retry-After": retryAfter}
 	}
 	if createdAt <= 0 {
 		createdAt = time.Now().Unix()
@@ -2009,19 +2021,13 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
-func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
+func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted, nativeCapacityErrors bool) ([]byte, bool) {
 	eventType = strings.TrimSpace(eventType)
 	isFailedEvent := eventType == "response.failed"
 	if (!isFailedEvent && eventType != "error") || len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return payload, false
 	}
-	updated := payload
-	// 容量降载码对 Codex CLI 是致命错误；事件既然要写给客户端（failover 已不可用），
-	// 就改写为客户端可重试的错误码。error 帧与 response.failed 都要改：上游降载
-	// 总是先推 error 帧再收 failed，两帧携带同一个错误。
-	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
-		updated = rewritten
-	}
+	updated := openAIStreamCapacityErrorForClient(payload, eventType, nativeCapacityErrors)
 	if !isFailedEvent {
 		return updated, !bytes.Equal(updated, payload)
 	}

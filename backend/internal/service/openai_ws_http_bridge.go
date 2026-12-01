@@ -373,7 +373,7 @@ func buildOpenAIWSHTTPBridgeErrorEvent(statusCode int, message string) []byte {
 // buildOpenAIWSHTTPBridgeFailedEvent synthesizes response.failed for a turn that
 // ended on a bare error. created_at and sequence_number are always written:
 // strict clients (grok-build, Codex) reject the frame without them.
-func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, createdAt int64, source []byte, fallbackMessage string) []byte {
+func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, createdAt int64, source []byte, fallbackMessage string, headers http.Header) []byte {
 	errorType := strings.TrimSpace(gjson.GetBytes(source, "error.type").String())
 	if errorType == "" {
 		errorType = strings.TrimSpace(gjson.GetBytes(source, "response.error.type").String())
@@ -395,6 +395,9 @@ func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, createdAt int6
 	errorBody := map[string]any{"code": code, "message": message}
 	if errorType != "" {
 		errorBody["type"] = errorType
+	}
+	if retryAfter := codexStreamRetryAfter(source, headers); retryAfter != "" {
+		errorBody["headers"] = map[string]string{"Retry-After": retryAfter}
 	}
 	if createdAt <= 0 {
 		createdAt = time.Now().Unix()
@@ -671,6 +674,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	capacityFailoverSuppressedLogged := false
 	clientDisconnected := false
 	officialOpenAIResponses := account != nil && account.Platform == PlatformOpenAI
+	nativeCapacityErrors := usesFirstPartyOpenAIResponses(account) && acceptsNativeCodexCapacityErrors(c)
+	nativeCapacityDelivered := false
 	bareErrorPending := false
 	var bareErrorPayload []byte
 	var createdAtStamper responsesCreatedAtStamper
@@ -742,13 +747,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, mappedModel, resp.Header, bareErrorPayload)
 		}
 		upstreamTerminalEvent = "response.failed"
-		if clientDisconnected {
+		if clientDisconnected || nativeCapacityDelivered {
 			return nil
 		}
-		clientMessage := buildOpenAIWSHTTPBridgeFailedEvent(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, bareErrorMessage)
-		if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
-			clientMessage = rewritten
-		}
+		clientMessage := buildOpenAIWSHTTPBridgeFailedEvent(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, bareErrorMessage, resp.Header)
+		clientMessage = openAIStreamCapacityErrorForClient(clientMessage, "response.failed", nativeCapacityErrors)
 		messages := append(pendingClientMessages, clientMessage)
 		pendingClientMessages = nil
 		pendingClientMessageBytes = 0
@@ -841,7 +844,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			bareErrorPayload = nil
 			bareErrorMessage = ""
 		}
-		suppressClientMessage := officialOpenAIResponses && bareErrorPending && eventType != "response.failed"
+		nativeBareCapacityError := nativeCapacityErrors && isBareCodexCapacityError(upstreamMessage, eventType)
+		suppressClientMessage := nativeCapacityDelivered ||
+			(officialOpenAIResponses && bareErrorPending && eventType != "response.failed")
 		if eventType == "error" || eventType == "response.failed" {
 			errMessage := extractOpenAISSEErrorMessage(upstreamMessage)
 			if errMessage == "" {
@@ -897,28 +902,23 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				bareErrorPending = true
 				bareErrorPayload = append(bareErrorPayload[:0], upstreamMessage...)
 				bareErrorMessage = errMessage
-				suppressClientMessage = true
+				suppressClientMessage = nativeCapacityDelivered || !nativeBareCapacityError
 			} else {
 				bareErrorPending = false
 			}
 		}
 
-		// 客户端写出副本改写容量降载码：Codex 对 error/response.failed 中的
-		// server_is_overloaded / slow_down 判致命并终止会话，改写后走客户端内置
-		// 重试。账号状态与终止事件判定（下方 handleOpenAIWSTerminalTransientFailure）
-		// 仍使用未改写的 upstreamMessage。
+		// Keep the original event for account health and turn accounting.
 		clientMessage := upstreamMessage
 		if eventType == "error" || eventType == "response.failed" {
-			if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
-				clientMessage = rewritten
-			}
+			clientMessage = openAIStreamCapacityErrorForClient(upstreamMessage, eventType, nativeCapacityErrors)
 		}
 		if !clientDisconnected && !suppressClientMessage {
 			isKeepalive := eventType == "keepalive"
 			stageBeforeSemanticOutput := turn == 1 && account.Platform == PlatformOpenAI && !wroteDownstream
 			commitStagedMessages := !stageBeforeSemanticOutput ||
 				openAIStreamDataStartsClientOutput(string(clientMessage), eventType) ||
-				isOpenAIWSTerminalEvent(eventType)
+				isOpenAIWSTerminalEvent(eventType) || nativeBareCapacityError
 			if stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive {
 				if pendingClientMessageBytes+int64(len(clientMessage)) > openAIFirstOutputStageMaxBytes {
 					return nil, s.newOpenAIStreamFailoverError(
@@ -970,6 +970,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 		}
 		if !clientDisconnected && !suppressClientMessage {
+			nativeCapacityDelivered = nativeCapacityDelivered || nativeBareCapacityError
 			markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
 		}
 

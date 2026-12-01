@@ -377,11 +377,18 @@ func TestApplyCodexOAuthTransformSkipsDefaultInstructionsForNative(t *testing.T)
 func TestForwardOfficialCodexDoesNotSynthesizeInstructions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	body := []byte(`{"model":"gpt-5.2","stream":true,"store":true,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"development guidance"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)
+	body := []byte(`{"model":"gpt-5.2","stream":true,"store":true,
+		"tools":[{"type":"custom","name":"note","format":{"type":"text"}}],
+		"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"development guidance"}]},
+		{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},
+		{"type":"custom_tool_call","id":"ctc_call","call_id":"call_note","name":"note","input":"example"},
+		{"type":"custom_tool_call_output","id":"ctco_output","call_id":"call_note","output":"ok"}]}`)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
 	c.Request.Header.Set("User-Agent", codexWindowsDesktopUserAgent)
 	c.Request.Header.Set("originator", codexWindowsDesktopOriginator)
+	c.Request.Header.Set(codexExcludeHeader, "tools")
+	c.Request.Header.Set(codexExcludeStreamFieldsHeader, "delta.sequence_number,reasoning.added.encrypted_content")
 
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusOK,
@@ -414,6 +421,11 @@ func TestForwardOfficialCodexDoesNotSynthesizeInstructions(t *testing.T) {
 	require.Equal(t, codexWindowsDesktopUserAgent, upstream.lastReq.Header.Get("User-Agent"))
 	require.Equal(t, codexWindowsDesktopOriginator, upstream.lastReq.Header.Get("originator"))
 	require.Empty(t, upstream.lastReq.Header.Get("Version"))
+	require.Equal(t, "tools", upstream.lastReq.Header.Get(codexExcludeHeader))
+	require.Equal(t, "delta.sequence_number,reasoning.added.encrypted_content", upstream.lastReq.Header.Get(codexExcludeStreamFieldsHeader))
+	output := gjson.GetBytes(upstream.lastBody, `input.#(type=="custom_tool_call_output")`)
+	require.Equal(t, "ctco_output", output.Get("id").String())
+	require.Equal(t, "call_note", output.Get("call_id").String())
 
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(upstream.lastBody, &decoded))
@@ -435,7 +447,11 @@ func TestForwardOfficialCodexPassthroughPreservesNativeRequest(t *testing.T) {
 			body, err := json.Marshal(map[string]any{
 				"model":  "gpt-5.3-codex",
 				"stream": tc.stream,
-				"input":  "Reply with exactly OK.",
+				"tools":  json.RawMessage(`[{"type":"custom","name":"note","format":{"type":"text"}}]`),
+				"input": json.RawMessage(`[
+					{"type":"message","role":"user","content":"Reply with exactly OK."},
+					{"type":"custom_tool_call","id":"ctc_call","call_id":"call_note","name":"note","input":"example"},
+					{"type":"custom_tool_call_output","id":"ctco_output","call_id":"call_note","output":"ok"}]`),
 			})
 			require.NoError(t, err)
 			rec := httptest.NewRecorder()
@@ -443,6 +459,8 @@ func TestForwardOfficialCodexPassthroughPreservesNativeRequest(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
 			c.Request.Header.Set("User-Agent", codexWindowsDesktopUserAgent)
 			c.Request.Header.Set("originator", codexWindowsDesktopOriginator)
+			c.Request.Header.Set(codexExcludeHeader, "tools,usage.attribution")
+			c.Request.Header.Set(codexExcludeStreamFieldsHeader, "delta.sequence_number")
 			c.Request.Header.Set("session-id", "019a0234-5678-7abc-8def-0123456789ab")
 			c.Request.Header.Set("thread-id", c.GetHeader("session-id"))
 			c.Request.Header.Set("x-client-request-id", c.GetHeader("session-id"))
@@ -468,6 +486,11 @@ func TestForwardOfficialCodexPassthroughPreservesNativeRequest(t *testing.T) {
 			require.Equal(t, codexWindowsDesktopUserAgent, upstream.lastReq.Header.Get("User-Agent"))
 			require.Equal(t, codexWindowsDesktopOriginator, upstream.lastReq.Header.Get("originator"))
 			require.Empty(t, upstream.lastReq.Header.Get("Version"))
+			require.Equal(t, "tools,usage.attribution", upstream.lastReq.Header.Get(codexExcludeHeader))
+			require.Equal(t, "delta.sequence_number", upstream.lastReq.Header.Get(codexExcludeStreamFieldsHeader))
+			output := gjson.GetBytes(upstream.lastBody, `input.#(type=="custom_tool_call_output")`)
+			require.Equal(t, "ctco_output", output.Get("id").String())
+			require.Equal(t, "call_note", output.Get("call_id").String())
 			require.Empty(t, upstream.lastReq.Header.Get("conversation_id"))
 			require.NotEmpty(t, upstream.lastReq.Header.Get("session-id"))
 			require.Equal(t, upstream.lastReq.Header.Get("session-id"), upstream.lastReq.Header.Get("thread-id"))

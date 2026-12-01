@@ -197,6 +197,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeadersWithProfileMetadata(
 			}
 		}
 	}
+	copyCodexResponsesExclusionHeaders(c, account, headers)
 	// 真实 Codex 的 WS 握手同样携带会话级 x-codex-beta-features
 	// （client.rs build_websocket_headers 复用 build_responses_headers），
 	// 客户端未声明时补成默认形态，与 HTTP 出站保持一致。放在客户端头拷贝

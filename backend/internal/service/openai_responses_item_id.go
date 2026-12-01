@@ -21,9 +21,7 @@ func openAIResponsesInputItemIDPrefix(itemType string) (string, bool) {
 	case "tool_search_call":
 		return openAIResponsesToolCallIDPrefix(itemType), true
 	case "custom_tool_call_output":
-		// Custom calls use ctc IDs. The backend has also accepted fc-prefixed
-		// output item IDs, and the official client preserves whichever value it
-		// received, so both namespaces are valid on replay.
+		// The output validator also accepts official ctco IDs and legacy fc IDs.
 		return "ctc", true
 	default:
 		if isCodexToolCallInputType(itemType) {
@@ -48,7 +46,7 @@ func openAIResponsesToolCallIDPrefix(itemType string) string {
 // ID may point at a different upstream object.
 func shouldStripOpenAIResponsesInputItemID(itemType, id string) bool {
 	if strings.TrimSpace(itemType) == "custom_tool_call_output" {
-		return id == "" || len(id) > 64 || (!strings.HasPrefix(id, "ctc_") && !strings.HasPrefix(id, "fc_"))
+		return len(id) > 64 || !(strings.HasPrefix(id, "ctco_") || strings.HasPrefix(id, "ctc_") || strings.HasPrefix(id, "fc_"))
 	}
 	prefix, constrained := openAIResponsesInputItemIDPrefix(itemType)
 	if !constrained {

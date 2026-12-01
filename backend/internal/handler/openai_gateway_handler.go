@@ -3695,6 +3695,27 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleStreamingAwareError(c, status, "upstream_error", message, streamStarted)
 		return
 	}
+	if eventType, payload := service.NativeCodexCapacityFailoverEvent(c, failoverErr, streamStarted || c.GetBool(opsStreamKey)); len(payload) > 0 {
+		if status, errType, msg, ok := service.ApplyOpenAIStreamFailedFrameRule(c, failoverErr); ok {
+			h.handleStreamingAwareError(c, status, errType, msg, streamStarted)
+			return
+		}
+		if !c.Writer.Written() {
+			c.Header("Content-Type", "text/event-stream")
+			c.Header("Cache-Control", "no-cache")
+			c.Header("X-Accel-Buffering", "no")
+			c.Status(http.StatusOK)
+		}
+		messagePath := "error.message"
+		if eventType == "response.failed" {
+			messagePath = "response.error.message"
+		}
+		service.MarkOpsStreamError(c, "upstream_error", gjson.GetBytes(payload, messagePath).String(), failoverErr.StatusCode)
+		service.MarkResponseCommitted(c)
+		_, _ = fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, payload)
+		c.Writer.Flush()
+		return
+	}
 	if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
 		status := failoverErr.ClientStatusCode
 		if status <= 0 {
@@ -4188,6 +4209,11 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 	}
 
 	service.MarkOpsStreamFailure(c, errorType, errorCode, message, intendedStatus)
+	if _, payload := service.NativeCodexCapacityFailoverEvent(c, failoverErr, true); len(payload) > 0 && conn != nil {
+		writeCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		_ = conn.Write(writeCtx, coderws.MessageText, payload)
+		cancel()
+	}
 	closeOpenAIClientWS(conn, closeStatus, message)
 }
 

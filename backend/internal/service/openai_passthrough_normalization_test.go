@@ -74,7 +74,8 @@ func TestNormalizeOpenAIResponsesWebSocketCompatibilityBody_SanitizesNativeItemI
 		`{"type":"custom_tool_call","id":"fc_wrong_custom","call_id":"call_custom_1","name":"apply_patch","input":"patch"},` +
 		`{"type":"custom_tool_call","id":"ctc_valid","call_id":"call_custom_2","name":"apply_patch","input":"patch"},` +
 		`{"type":"tool_search_call","id":"fc_wrong_search","call_id":"call_search_1","arguments":{"query":"docs"}},` +
-		`{"type":"tool_search_call","id":"tsc_valid","call_id":"call_search_2","arguments":{"query":"docs"}}]}`)
+		`{"type":"tool_search_call","id":"tsc_valid","call_id":"call_search_2","arguments":{"query":"docs"}},` +
+		`{"type":"custom_tool_call_output","id":"ctco_valid","call_id":"call_custom_2","output":"ok"}]}`)
 
 	for _, oauth := range []bool{false, true} {
 		accountType := AccountTypeAPIKey
@@ -89,6 +90,8 @@ func TestNormalizeOpenAIResponsesWebSocketCompatibilityBody_SanitizesNativeItemI
 		require.Equal(t, "ctc_valid", gjson.GetBytes(normalized, "input.1.id").String())
 		require.False(t, gjson.GetBytes(normalized, "input.2.id").Exists())
 		require.Equal(t, "tsc_valid", gjson.GetBytes(normalized, "input.3.id").String())
+		require.Equal(t, "ctco_valid", gjson.GetBytes(normalized, "input.4.id").String())
+		require.Equal(t, "call_custom_2", gjson.GetBytes(normalized, "input.4.call_id").String())
 		// Native Responses call_id values are correlation keys, not item IDs.
 		require.Equal(t, "call_custom_1", gjson.GetBytes(normalized, "input.0.call_id").String())
 		require.Equal(t, "call_search_1", gjson.GetBytes(normalized, "input.2.call_id").String())

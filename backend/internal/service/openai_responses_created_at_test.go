@@ -113,7 +113,8 @@ func TestEnsureOpenAIResponseObjectCreatedAt(t *testing.T) {
 
 func TestBuildOpenAIResponseFailedSSE_CarriesCreatedAtAndSequenceNumber(t *testing.T) {
 	frame := buildOpenAIResponseFailedSSE("resp_1", "gpt-5.5", 1700000000,
-		[]byte(`{"type":"error","sequence_number":7,"error":{"code":"server_is_overloaded","message":"busy"}}`), "")
+		[]byte(`{"type":"error","sequence_number":7,"error":{"code":"server_is_overloaded","message":"busy"}}`), "",
+		http.Header{"Retry-After": {"8"}})
 	payloads := sseDataPayloads(frame)
 	require.Len(t, payloads, 1)
 	event := payloads[0]
@@ -122,8 +123,9 @@ func TestBuildOpenAIResponseFailedSSE_CarriesCreatedAtAndSequenceNumber(t *testi
 	require.EqualValues(t, 1700000000, gjson.Get(event, "response.created_at").Int())
 	require.Equal(t, "resp_1", gjson.Get(event, "response.id").String())
 	require.Equal(t, "failed", gjson.Get(event, "response.status").String())
+	require.Equal(t, "8", gjson.Get(event, "response.error.headers.Retry-After").String())
 
-	frame = buildOpenAIResponseFailedSSE("", "", 0, []byte(`{"type":"error","error":{"message":"boom"}}`), "")
+	frame = buildOpenAIResponseFailedSSE("", "", 0, []byte(`{"type":"error","error":{"message":"boom"}}`), "", nil)
 	event = sseDataPayloads(frame)[0]
 	require.True(t, gjson.Get(event, "sequence_number").Exists(), "sequence_number 未知时也必须写出")
 	require.EqualValues(t, 0, gjson.Get(event, "sequence_number").Int())
@@ -132,12 +134,14 @@ func TestBuildOpenAIResponseFailedSSE_CarriesCreatedAtAndSequenceNumber(t *testi
 
 func TestBuildOpenAIWSHTTPBridgeFailedEvent_CarriesCreatedAtAndSequenceNumber(t *testing.T) {
 	event := buildOpenAIWSHTTPBridgeFailedEvent("resp_1", "gpt-5.5", 1700000000,
-		[]byte(`{"type":"error","sequence_number":4,"error":{"message":"boom"}}`), "")
+		[]byte(`{"type":"error","sequence_number":4,"error":{"message":"boom"},"headers":{"retry-after":"7"}}`), "",
+		http.Header{"Retry-After": {"12"}})
 	require.Equal(t, "response.failed", gjson.GetBytes(event, "type").String())
 	require.EqualValues(t, 4, gjson.GetBytes(event, "sequence_number").Int())
 	require.EqualValues(t, 1700000000, gjson.GetBytes(event, "response.created_at").Int())
+	require.Equal(t, "7", gjson.GetBytes(event, "response.error.headers.Retry-After").String())
 
-	event = buildOpenAIWSHTTPBridgeFailedEvent("resp_1", "", 0, []byte(`{"type":"error","error":{"message":"boom"}}`), "")
+	event = buildOpenAIWSHTTPBridgeFailedEvent("resp_1", "", 0, []byte(`{"type":"error","error":{"message":"boom"}}`), "", nil)
 	require.EqualValues(t, 0, gjson.GetBytes(event, "sequence_number").Int())
 	require.Positive(t, gjson.GetBytes(event, "response.created_at").Int())
 }

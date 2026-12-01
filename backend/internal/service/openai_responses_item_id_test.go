@@ -34,7 +34,9 @@ func TestOpenAIResponsesInputItemIDPrefixUsesObservedOutputContracts(t *testing.
 		{itemType: "web_search_call", id: "ws_" + strings.Repeat("x", 61), strip: false},
 		{itemType: "web_search_call", id: "ws_" + strings.Repeat("x", 62), strip: true},
 		{itemType: "custom_tool_call_output", id: "fc_123", strip: false},
-		{itemType: "custom_tool_call_output", id: "ctco_123", strip: true},
+		{itemType: "custom_tool_call_output", id: "ctco_123", strip: false},
+		{itemType: "custom_tool_call_output", id: "ctc_123", strip: false},
+		{itemType: "custom_tool_call_output", id: "ctco_" + strings.Repeat("x", 60), strip: true},
 		// Do not impose an inferred contract on output types for which there is
 		// no observed upstream prefix rejection.
 		{itemType: "function_call_output", id: "fco_123", strip: false},
@@ -56,8 +58,8 @@ func TestSanitizeOpenAIResponsesInputItemIDsDoesNotCascadeAcrossIDNamespaces(t *
 		{"type":"function_call_output","call_id":"item_bad_call","output":"preserve opaque output"},
 		{"type":"item_reference","id":"item_bad_call"},
 		{"type":"item_reference","id":"remote_valid"},
-		{"type":"custom_tool_call","id":"ctc_valid","call_id":"ctco_bad_output","name":"apply_patch","input":"patch"},
-		{"type":"custom_tool_call_output","id":"ctco_bad_output","call_id":"ctco_bad_output","output":"preserve by call_id"}
+		{"type":"custom_tool_call","id":"ctc_valid","call_id":"item_bad_output","name":"apply_patch","input":"patch"},
+		{"type":"custom_tool_call_output","id":"item_bad_output","call_id":"item_bad_output","output":"preserve by call_id"}
 	]}`)
 
 	sanitized, changed, err := sanitizeOpenAIResponsesInputItemIDs(body)
@@ -74,7 +76,7 @@ func TestSanitizeOpenAIResponsesInputItemIDsDoesNotCascadeAcrossIDNamespaces(t *
 	require.Equal(t, "remote_valid", items[4].Get("id").String())
 	require.Equal(t, "ctc_valid", items[5].Get("id").String())
 	require.False(t, items[6].Get("id").Exists())
-	require.Equal(t, "ctco_bad_output", items[6].Get("call_id").String())
+	require.Equal(t, "item_bad_output", items[6].Get("call_id").String())
 }
 
 func TestSanitizeOpenAIResponsesInputItemIDsLeavesUnrelatedReferencesUntouched(t *testing.T) {

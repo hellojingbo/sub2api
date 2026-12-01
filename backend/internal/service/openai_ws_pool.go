@@ -85,6 +85,8 @@ type openAIWSAcquireRequest struct {
 
 type openAIWSHandshakeCompatibilityKey struct {
 	betaFeatures        string
+	exclude             string
+	excludeStreamFields string
 	codexInstallationID string
 	sessionIDHyphen     string
 	sessionIDUnderscore string
@@ -2372,8 +2374,10 @@ func normalizeOpenAIWSBetaFeatures(headers http.Header) string {
 
 func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Header) openAIWSHandshakeCompatibilityKey {
 	key := openAIWSHandshakeCompatibilityKey{
-		betaFeatures:     normalizeOpenAIWSBetaFeatures(headers),
-		reportedIdentity: account.headerOverrideReportedIdentity(headers),
+		betaFeatures:        normalizeOpenAIWSBetaFeatures(headers),
+		exclude:             openAIWSHandshakeHeaderValues(headers, codexExcludeHeader),
+		excludeStreamFields: openAIWSHandshakeHeaderValues(headers, codexExcludeStreamFieldsHeader),
+		reportedIdentity:    account.headerOverrideReportedIdentity(headers),
 	}
 	mode := activeCodexFingerprintMode(account)
 	if mode == codexFingerprintOff {
@@ -2389,6 +2393,16 @@ func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Head
 	key.clientRequestID = normalizeOpenAIWSStableIdentityHeader(headers, "x-client-request-id")
 	key.codexWindowID = normalizeOpenAIWSStableIdentityHeader(headers, "x-codex-window-id")
 	return key
+}
+
+func openAIWSHandshakeHeaderValues(headers http.Header, name string) string {
+	values := headers.Values(name)
+	if len(values) == 0 {
+		return ""
+	}
+	// A newline cannot occur in a valid header value. The prefix also
+	// distinguishes an explicit empty value from an absent header.
+	return "\n" + strings.Join(values, "\n")
 }
 
 func activeCodexFingerprintMode(account *Account) codexFingerprintMode {
