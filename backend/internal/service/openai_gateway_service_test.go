@@ -3363,10 +3363,10 @@ func TestOpenAIBuildUpstreamRequestOAuthOfficialClientOriginatorCompatibility(t 
 		wantOrigin string
 	}{
 		{
-			name:       "official desktop ua",
+			name:       "incomplete desktop ua uses cli fallback",
 			userAgent:  "Codex Desktop/1.2.3",
-			wantUA:     codexWindowsDesktopUserAgent,
-			wantOrigin: codexWindowsDesktopOriginator,
+			wantUA:     codexCLIUserAgent,
+			wantOrigin: openai.CodexDefaultOriginator,
 		},
 		{
 			name:       "mismatched originator",

@@ -60,7 +60,8 @@ func applyStagedCodexFingerprintClientMetadata(c *gin.Context, account *Account,
 // codexFingerprintMode 控制 OAuth 账号出站请求的设备指纹收敛强度。
 // 多人共享同一 OAuth 账号时，每个用户的 Codex 客户端会携带各自不同的
 // installation_id / session_id / thread_id，上游据此判定设备数和会话数。
-// 收敛模式将这些标识改写为账号级恒定值，减少上游可见的设备/会话指纹。
+// 收敛模式以账号种子确定性派生稳定值，避免同一逻辑会话在重试间漂移；
+// session/thread 仍按客户端原始 session 隔离，避免把所有用户折叠成一个会话。
 type codexFingerprintMode string
 
 const (
@@ -70,12 +71,11 @@ const (
 	// codexFingerprintDevice 仅收敛 installation_id 为账号级恒定值。
 	// 上游看到 1 台设备 + 多会话（每用户各自的 session）。
 	codexFingerprintDevice codexFingerprintMode = "device"
-	// codexFingerprintSession 收敛 installation_id + session_id，
-	// thread_id 按客户端原始 session-id 确定性派生（每个真实 Codex 会话一个独立线程）。
-	// 上游看到 1 台设备 + 1 会话 + N 线程，最接近正常用户 spawn 子代理的模式。
+	// codexFingerprintSession 收敛 installation_id，并按客户端原始 session-id
+	// 确定性派生 session_id 与 thread_id。上游看到 1 台设备 + N 会话 + N 线程。
 	codexFingerprintSession codexFingerprintMode = "session"
-	// codexFingerprintFull 收敛所有标识：installation_id + session_id + thread_id。
-	// 上游看到 1 台设备 + 1 会话 + 1 线程，最激进。
+	// codexFingerprintFull 在该客户端 session 内令 session_id = thread_id，
+	// 并把 installation_id 收敛为账号级稳定值。上游仍看到 N 个真实会话。
 	codexFingerprintFull codexFingerprintMode = "full"
 )
 
@@ -271,12 +271,25 @@ func resolveConvergedInstallationID(account *Account, seed string) string {
 	return deriveStableUUIDv4("sub2api:codex-install-id:v2:" + seed)
 }
 
-// resolveConvergedSessionID 返回账号级恒定的 session_id。
-func resolveConvergedSessionID(seed string) string {
+// resolveConvergedSessionID returns a stable UUIDv7 for the downstream client
+// session. Keeping session IDs constant across every user of an account makes
+// unrelated traffic trivially clusterable; callers should provide the original
+// client session so convergence remains retry-stable without collapsing all
+// sessions into one. The fallback without a client session retains the legacy
+// account-level behavior for malformed clients.
+func resolveConvergedSessionID(seed string, clientSessionIDs ...string) string {
 	if seed == "" {
 		return ""
 	}
-	return deriveStableUUIDv7("sub2api:codex-session-id:v2:"+seed, "")
+	clientSessionID := ""
+	if len(clientSessionIDs) > 0 {
+		clientSessionID = strings.TrimSpace(clientSessionIDs[0])
+	}
+	scope := "account"
+	if clientSessionID != "" {
+		scope = "client-session:" + clientSessionID
+	}
+	return deriveStableUUIDv7("sub2api:codex-session-id:v3:"+seed+":"+scope, clientSessionID)
 }
 
 // resolveConvergedThreadID 按客户端原始 session-id 确定性派生 thread_id。
@@ -336,7 +349,7 @@ func resolveCodexFingerprintIDs(account *Account, clientSessionID string, mode c
 		return ids
 
 	case codexFingerprintSession:
-		ids.sessionID = resolveConvergedSessionID(seed)
+		ids.sessionID = resolveConvergedSessionID(seed, clientSessionID)
 		ids.threadID = resolveConvergedThreadID(seed, clientSessionID)
 		if ids.threadID == "" {
 			ids.threadID = ids.sessionID
@@ -346,7 +359,7 @@ func resolveCodexFingerprintIDs(account *Account, clientSessionID string, mode c
 		return ids
 
 	case codexFingerprintFull:
-		ids.sessionID = resolveConvergedSessionID(seed)
+		ids.sessionID = resolveConvergedSessionID(seed, clientSessionID)
 		ids.threadID = ids.sessionID
 		ids.turnID = uuid.Must(uuid.NewV7()).String()
 		ids.windowID = ids.threadID + ":0"

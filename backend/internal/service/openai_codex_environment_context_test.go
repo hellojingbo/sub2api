@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +136,37 @@ func TestRewriteCodexEnvironmentContextBodyHandlesNestedContentAndSelfClosingFie
 	require.True(t, changed)
 	require.Contains(t, string(rewritten), "<current_date>2026-07-04</current_date>")
 	require.Contains(t, string(rewritten), "<timezone>America/Los_Angeles</timezone>")
+}
+
+func TestRewriteCodexEnvironmentContextBodyDoesNotRewriteToolOutputs(t *testing.T) {
+	const quotedContext = `<environment_context><current_date>2000-01-01</current_date><timezone>Asia/Shanghai</timezone></environment_context>`
+	body, err := json.Marshal(map[string]any{
+		"input": []any{
+			map[string]any{"type": "function_call_output", "call_id": "call_1", "output": quotedContext},
+			map[string]any{"type": "message", "role": "user", "content": []any{
+				map[string]any{"type": "input_text", "text": quotedContext},
+			}},
+		},
+	})
+	require.NoError(t, err)
+	now := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+
+	rewritten, changed, err := rewriteCodexEnvironmentContextBodyWithTimezoneAt(body, now, "America/Los_Angeles")
+
+	require.NoError(t, err)
+	require.True(t, changed)
+	var decoded struct {
+		Input []struct {
+			Output  string `json:"output"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"input"`
+	}
+	require.NoError(t, json.Unmarshal(rewritten, &decoded))
+	require.Equal(t, quotedContext, decoded.Input[0].Output)
+	require.Contains(t, decoded.Input[1].Content[0].Text, "<current_date>2026-07-04</current_date>")
+	require.Contains(t, decoded.Input[1].Content[0].Text, "<timezone>America/Los_Angeles</timezone>")
 }
 
 func TestRewriteCodexEnvironmentContextBodyRejectsInvalidJSON(t *testing.T) {

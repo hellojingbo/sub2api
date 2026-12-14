@@ -1,5 +1,16 @@
 # Fork 上游同步记录
 
+## 2026-12-12：Codex 0.177.1 协议收敛与反识别加固
+
+- 对照官方 `openai/codex` 稳定版 `rust-v0.177.1`（`68bee04c62461278e97c4b88a9b04770aaa8539b`）复核原生 Responses 请求结构。字段顺序补齐 `prompt_cache_options` 与 `request_country`，原生 HTTP/WS 仍不发送 legacy `Version` 头。
+- 移植官方 sub2api `v0.2.28` 中的 ExternalMessage 修复（`6a8fca6b4`）：无 `call_id` 且带 `name`/`namespace` 的 standalone `function_call_output` 不再把 `id` 提升为 `call_id`，非 compact、非 namespace 摊平路径保留其 namespace；上游明确拒绝该字段时仍可通过反应式重试移除。
+- 移植长对话 heartbeat 修复（`d29660bfd`）：`automation_update` 可与明确的 historical call、`previous_response_id`、合法兄弟 delegation 及 agent standalone context 共存；`<instructions>` 按外层信封边界提取，支持正文中的字面量 `</instructions>`，同时拒绝重复字段和分裂信封。
+- 移除 Codex 图片桥接与 Spark 图片能力提示中的 `sub2api-codex-*` 明文标签。功能提示仍保留，但请求正文不再直接携带产品标识；幂等判断改为完整提示文本匹配。
+- 完整合法 Desktop UA 继续逐字保留；不完整 Desktop UA 不再回填固定的 `0.169.0-alpha.11.1` 旧版本和 app build。缺失身份统一使用当前 CLI 兼容回退，编译期基线更新为 `0.177.1`。
+- 指纹 `session`/`full` 模式的 session/thread 改为按账号种子叠加客户端原始 session 确定性派生 UUIDv7。不同真实 Codex 会话不再共享同一个账号级 session/thread，重试仍保持稳定；`device` 模式仍只收敛 installation ID。
+- `environment_context` 与 `codex_apps_client_time_context` 只改写 `input[].type=message` 的文本内容。`function_call_output`、工具参数、源码/文档回显及其他顶层字符串不再被递归改写。
+- 本次未整体合并 `v0.2.28`，也未部署；后续合并上游时需保留上述 fork 原生身份、UUIDv7 与协议收敛补丁。
+
 ## v0.2.26
 
 - 合入上游 `v0.2.26`（`9494105c7e350937a61bd78b3f913a5a10867f58`），fork 版本更新为 `0.2.26-dev`。

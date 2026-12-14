@@ -82,14 +82,6 @@ func TestNormalizeCodexAutomationBootstrapRejectsUnsafeShapes(t *testing.T) {
 			body: codexAutomationBootstrapBody(t, validOutput, `,"call_id":"call-1"`),
 		},
 		{
-			name: "previous response",
-			body: []byte(`{"model":"gpt-5","previous_response_id":"resp-1","input":[{"type":"function_call_output","namespace":"codex_app","name":"automation_update","output":` + mustJSON(t, validOutput) + `}]}`),
-		},
-		{
-			name: "real call context",
-			body: []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"codex_app","name":"automation_update","output":` + mustJSON(t, validOutput) + `},{"type":"function_call","call_id":"call-1"}]}`),
-		},
-		{
 			name: "mismatched memory id",
 			body: codexAutomationBootstrapBody(t, strings.Replace(validOutput, "/wiki/memory.md", "/other/memory.md", 1), ""),
 		},
@@ -193,19 +185,42 @@ Read the reference index and report changes. Preserve A &amp; B and &lt;tags&gt;
 		strings.Replace(output, "<current_time_iso>2026-09-09T00:33:34.775Z</current_time_iso>", "", 1),
 		strings.Replace(output, "Read the reference index and report changes. Preserve A &amp; B and &lt;tags&gt;.", " ", 1),
 		strings.Replace(output, "<instructions>", `<instructions source="other">`, 1),
-		strings.Replace(output, "<instructions>", "<instructions><nested/>", 1),
+		strings.Replace(output, "</instructions>", "", 1),
 	} {
 		require.False(t, validCodexAutomationHeartbeat(invalid))
 	}
 	for _, guarded := range [][]byte{
 		codexAutomationBootstrapBody(t, output, `,"call_id":"call-1"`),
-		[]byte(strings.Replace(string(body), `"model":"gpt-5"`, `"model":"gpt-5","previous_response_id":"resp-1"`, 1)),
 		[]byte(strings.Replace(string(body), `"namespace":"codex_app"`, `"namespace":"other"`, 1)),
 	} {
 		unchanged, normalized := normalizeCodexAutomationBootstrap(guarded)
 		require.False(t, normalized)
 		require.Equal(t, guarded, unchanged)
 	}
+	withPreviousResponse := []byte(strings.Replace(string(body), `"model":"gpt-5"`, `"model":"gpt-5","previous_response_id":"resp-1"`, 1))
+	normalized, changed := normalizeCodexAutomationBootstrap(withPreviousResponse)
+	require.True(t, changed)
+	require.Equal(t, "message", gjson.GetBytes(normalized, "input.0.type").String())
+}
+
+func TestNormalizeCodexAutomationBootstrapWithHistoricalContext(t *testing.T) {
+	const output = `<heartbeat>
+  <automation_id>wiki</automation_id>
+  <current_time_iso>2026-09-09T00:33:34.775Z</current_time_iso>
+  <instructions>
+Verify all <instructions>...</instructions> blocks in prompts/ are properly closed.
+  </instructions>
+</heartbeat>`
+	body := []byte(`{"model":"gpt-5","previous_response_id":"resp-1","input":[` +
+		`{"type":"function_call","call_id":"call-1","name":"exec_command","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"call-1","output":"ok"},` +
+		`{"type":"function_call_output","namespace":"agent","name":"browser_tabs","output":"context"},` +
+		`{"type":"function_call_output","namespace":"codex_app","name":"automation_update","output":` + mustJSON(t, output) + `}]}`)
+
+	got, changed := normalizeCodexAutomationBootstrap(body)
+	require.True(t, changed)
+	require.Equal(t, output, gjson.GetBytes(got, "input.3.content.0.text").String())
+	require.False(t, gjson.GetBytes(got, "input.3.call_id").Exists())
 }
 
 // The byte precheck must stay a necessary condition: an escaped type or tool

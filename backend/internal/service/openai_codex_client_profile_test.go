@@ -15,6 +15,7 @@ import (
 
 const capturedLinuxTUIUserAgent = "codex-tui/0.169.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.169.0)"
 const capturedDesktopUserAgent = "Codex Desktop/0.169.0-alpha.11.1 (Windows 10.0.26200; x86_64) unknown (Codex Desktop; 26.1111.21308)"
+const capturedDesktopOriginator = "Codex Desktop"
 
 func withNativeCodexIdentitySettings(t *testing.T) {
 	t.Helper()
@@ -80,11 +81,13 @@ func TestNativeCodexUserAgentPreservesOfficialClientIdentity(t *testing.T) {
 
 func TestNativeCodexUserAgentFallbacksAndExplicitOverrides(t *testing.T) {
 	withNativeCodexIdentitySettings(t)
-	t.Run("missing_desktop_ua_uses_current_capture", func(t *testing.T) {
+	t.Run("missing_desktop_ua_does_not_reuse_stale_capture", func(t *testing.T) {
 		c := nativeCodexIdentityContext("", "Codex Desktop")
 		body := []byte(`{"client_metadata":{"x-codex-turn-metadata":"{\"workspaces\":{\"D:\\\\Projects\\\\demo\":{}}}"}}`)
 		profile := resolveCodexClientProfile(c, body, false)
-		require.Equal(t, capturedDesktopUserAgent, profile.userAgent)
+		require.NotEqual(t, capturedDesktopUserAgent, profile.userAgent)
+		require.Equal(t, openai.CodexDefaultOriginator, profile.originator)
+		require.Equal(t, openai.CodexDefaultOriginator+"/0.222.0"+codexWindowsCLIUserAgentSuffix, profile.userAgent)
 	})
 	for _, name := range []string{"codex-tui", "codex_exec"} {
 		t.Run("missing_ua_"+name, func(t *testing.T) {
@@ -129,7 +132,11 @@ func TestNativeCodexUserAgentFallbacksAndExplicitOverrides(t *testing.T) {
 			require.False(t, ok)
 			c := nativeCodexIdentityContext(invalid, "Codex Desktop")
 			profile := resolveCodexClientProfile(c, nil, false)
-			require.Equal(t, capturedDesktopUserAgent, profile.userAgent)
+			want := buildCodexCLIUserAgent("0.222.0")
+			if originator, _, ok := openai.PairCodexClientIdentity(invalid); ok && originator == openai.CodexTUIOriginator {
+				want = openai.CodexTUIOriginator + "/0.222.0" + codexCLIUserAgentSuffix + " (" + openai.CodexTUIOriginator + "; 0.222.0)"
+			}
+			require.Equal(t, want, profile.userAgent)
 		})
 	}
 }

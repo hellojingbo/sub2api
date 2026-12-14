@@ -20,34 +20,30 @@ import (
 
 func TestCodexClientProfileDetection(t *testing.T) {
 	tests := []struct {
-		name       string
-		userAgent  string
-		originator string
-		metadata   string
-		want       codexClientProfileKind
+		name      string
+		userAgent string
+		metadata  string
+		want      codexClientProfileKind
 	}{
 		{
-			name:       "official desktop ua",
-			userAgent:  codexWindowsDesktopUserAgent,
-			originator: codexWindowsDesktopOriginator,
-			want:       codexClientProfileWindowsDesktop,
+			name:      "official desktop ua",
+			userAgent: capturedDesktopUserAgent,
+			want:      codexClientProfileWindowsDesktop,
 		},
 		{
-			name:       "ubuntu cli",
-			userAgent:  codexCLIUserAgent,
-			originator: openai.CodexDefaultOriginator,
-			want:       codexClientProfileUbuntuCLI,
+			name:      "ubuntu cli",
+			userAgent: codexCLIUserAgent,
+			want:      codexClientProfileUbuntuCLI,
 		},
 		{
-			name:       "windows cli",
-			userAgent:  openai.CodexDefaultOriginator + "/0.146.0" + codexWindowsCLIUserAgentSuffix,
-			originator: openai.CodexDefaultOriginator,
-			want:       codexClientProfileWindowsCLI,
+			name:      "windows cli",
+			userAgent: openai.CodexDefaultOriginator + "/0.146.0" + codexWindowsCLIUserAgentSuffix,
+			want:      codexClientProfileWindowsCLI,
 		},
 		{
-			name:     "desktop metadata",
+			name:     "desktop metadata does not imply a desktop UA",
 			metadata: `{"client_type":"desktop_app","workspaces":{"D:\\Projects\\demo":{}}}`,
-			want:     codexClientProfileWindowsDesktop,
+			want:     codexClientProfileWindowsCLI,
 		},
 		{
 			name:     "windows workspace path",
@@ -60,10 +56,9 @@ func TestCodexClientProfileDetection(t *testing.T) {
 			want:     codexClientProfileUbuntuCLI,
 		},
 		{
-			name:       "unknown falls back to ubuntu",
-			userAgent:  "luna/1.2.0",
-			originator: "luna",
-			want:       codexClientProfileUbuntuCLI,
+			name:      "unknown falls back to ubuntu",
+			userAgent: "luna/1.2.0",
+			want:      codexClientProfileUbuntuCLI,
 		},
 		{
 			name:      "windows browser falls back to ubuntu",
@@ -74,7 +69,7 @@ func TestCodexClientProfileDetection(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, detectCodexClientProfileKind(tt.userAgent, tt.originator, tt.metadata))
+			require.Equal(t, tt.want, detectCodexClientProfileKind(tt.userAgent, tt.metadata))
 		})
 	}
 }
@@ -142,12 +137,12 @@ func TestCodexClientProfileUsesCanonicalBodyMetadata(t *testing.T) {
 	body := []byte(`{"client_metadata":{"x-codex-turn-metadata":"{\"client_type\":\"desktop_app\"}"}}`)
 
 	profile := resolveCodexClientProfile(c, body, false)
-	require.Equal(t, codexClientProfileWindowsDesktop, profile.kind)
-	require.True(t, isCodexOfficialClientForRequest(c, body))
+	require.Equal(t, codexClientProfileUbuntuCLI, profile.kind)
+	require.False(t, isCodexOfficialClientForRequest(c, body))
 
 	c.Request.Header.Set(openAIWSTurnMetadataHeader, `{"client_type":"cli"}`)
 	profile = resolveCodexClientProfile(c, body, false)
-	require.Equal(t, codexClientProfileWindowsDesktop, profile.kind, "body metadata is canonical")
+	require.Equal(t, codexClientProfileUbuntuCLI, profile.kind, "body metadata is canonical")
 }
 
 func TestDeriveStableUUIDv7PreservesSourceTimestamp(t *testing.T) {
@@ -175,6 +170,10 @@ func TestDeriveStableUUIDv7IsDeterministicAndVersioned(t *testing.T) {
 
 func TestMarshalCodexResponsesJSONUsesOfficialOrder(t *testing.T) {
 	body := map[string]any{
+		"request_country": "us",
+		"prompt_cache_options": map[string]any{
+			"ttl": "1h",
+		},
 		"client_metadata": map[string]any{
 			"turn_id":    "turn",
 			"thread_id":  "thread",
@@ -196,7 +195,7 @@ func TestMarshalCodexResponsesJSONUsesOfficialOrder(t *testing.T) {
 	raw, err := marshalCodexResponsesJSON(body)
 	require.NoError(t, err)
 	require.Equal(t,
-		`{"model":"gpt-5.2","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"client_metadata":{"session_id":"session","thread_id":"thread","turn_id":"turn"}}`,
+		`{"model":"gpt-5.2","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"prompt_cache_options":{"ttl":"1h"},"client_metadata":{"session_id":"session","thread_id":"thread","turn_id":"turn"},"request_country":"us"}`,
 		string(raw),
 	)
 }
@@ -347,6 +346,43 @@ func TestFilterCodexInputStripsInvalidNativeIDs(t *testing.T) {
 	require.Equal(t, "ctc_wrong_call", item["call_id"], "invalid call id must be normalized")
 }
 
+func TestFilterCodexInputPreservesExternalMessageWithoutCallID(t *testing.T) {
+	input := []any{
+		map[string]any{
+			"type":      "function_call_output",
+			"id":        "msg_external_context",
+			"namespace": "agent",
+			"name":      "browser_tabs",
+			"output":    "context",
+		},
+	}
+
+	filtered := filterCodexInputWithOptions(input, codexInputFilterOptions{
+		PreserveReferences: true,
+		PreserveCallIDs:    true,
+		PreserveItemIDs:    true,
+	})
+	require.Len(t, filtered, 1)
+	item, ok := filtered[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "msg_external_context", item["id"])
+	require.NotContains(t, item, "call_id")
+}
+
+func TestStripCodexInputNamespacesKeepsExternalMessage(t *testing.T) {
+	body := []byte(`{"input":[{"type":"function_call_output","name":"browser_tabs","namespace":"agent","output":"context"}]}`)
+
+	kept, err := stripOpenAIResponsesInputNamespacesWithOptions(body, openAIResponsesInputNamespaceStripOptions{
+		keepExternalMessageNamespaces: true,
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(kept), `"namespace":"agent"`)
+
+	stripped, err := stripOpenAIResponsesInputNamespacesWithOptions(body, openAIResponsesInputNamespaceStripOptions{})
+	require.NoError(t, err)
+	require.NotContains(t, string(stripped), `"namespace"`)
+}
+
 func TestApplyCodexOAuthTransformSkipsDefaultInstructionsForNative(t *testing.T) {
 	body := map[string]any{
 		"model":  "gpt-5.2",
@@ -385,8 +421,8 @@ func TestForwardOfficialCodexDoesNotSynthesizeInstructions(t *testing.T) {
 		{"type":"custom_tool_call_output","id":"ctco_output","call_id":"call_note","output":"ok"}]}`)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
-	c.Request.Header.Set("User-Agent", codexWindowsDesktopUserAgent)
-	c.Request.Header.Set("originator", codexWindowsDesktopOriginator)
+	c.Request.Header.Set("User-Agent", capturedDesktopUserAgent)
+	c.Request.Header.Set("originator", capturedDesktopOriginator)
 	c.Request.Header.Set(codexExcludeHeader, "tools")
 	c.Request.Header.Set(codexExcludeStreamFieldsHeader, "delta.sequence_number,reasoning.added.encrypted_content")
 
@@ -418,8 +454,8 @@ func TestForwardOfficialCodexDoesNotSynthesizeInstructions(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, upstream.lastReq)
 	require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists(), "native Codex request must not gain synthetic instructions")
-	require.Equal(t, codexWindowsDesktopUserAgent, upstream.lastReq.Header.Get("User-Agent"))
-	require.Equal(t, codexWindowsDesktopOriginator, upstream.lastReq.Header.Get("originator"))
+	require.Equal(t, capturedDesktopUserAgent, upstream.lastReq.Header.Get("User-Agent"))
+	require.Equal(t, capturedDesktopOriginator, upstream.lastReq.Header.Get("originator"))
 	require.Empty(t, upstream.lastReq.Header.Get("Version"))
 	require.Equal(t, "tools", upstream.lastReq.Header.Get(codexExcludeHeader))
 	require.Equal(t, "delta.sequence_number,reasoning.added.encrypted_content", upstream.lastReq.Header.Get(codexExcludeStreamFieldsHeader))
@@ -457,8 +493,8 @@ func TestForwardOfficialCodexPassthroughPreservesNativeRequest(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
-			c.Request.Header.Set("User-Agent", codexWindowsDesktopUserAgent)
-			c.Request.Header.Set("originator", codexWindowsDesktopOriginator)
+			c.Request.Header.Set("User-Agent", capturedDesktopUserAgent)
+			c.Request.Header.Set("originator", capturedDesktopOriginator)
 			c.Request.Header.Set(codexExcludeHeader, "tools,usage.attribution")
 			c.Request.Header.Set(codexExcludeStreamFieldsHeader, "delta.sequence_number")
 			c.Request.Header.Set("session-id", "019a0234-5678-7abc-8def-0123456789ab")
@@ -483,8 +519,8 @@ func TestForwardOfficialCodexPassthroughPreservesNativeRequest(t *testing.T) {
 			require.Equal(t, tc.stream, result.Stream)
 			require.True(t, gjson.GetBytes(upstream.lastBody, "stream").Bool())
 			require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
-			require.Equal(t, codexWindowsDesktopUserAgent, upstream.lastReq.Header.Get("User-Agent"))
-			require.Equal(t, codexWindowsDesktopOriginator, upstream.lastReq.Header.Get("originator"))
+			require.Equal(t, capturedDesktopUserAgent, upstream.lastReq.Header.Get("User-Agent"))
+			require.Equal(t, capturedDesktopOriginator, upstream.lastReq.Header.Get("originator"))
 			require.Empty(t, upstream.lastReq.Header.Get("Version"))
 			require.Equal(t, "tools,usage.attribution", upstream.lastReq.Header.Get(codexExcludeHeader))
 			require.Equal(t, "delta.sequence_number", upstream.lastReq.Header.Get(codexExcludeStreamFieldsHeader))

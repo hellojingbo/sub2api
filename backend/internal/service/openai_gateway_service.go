@@ -58,7 +58,7 @@ const (
 	// codexCLIVersion pins the latest verified CLI release for missing-client
 	// fallbacks and probes. Runtime version settings can override that fallback;
 	// they must not replace a native Desktop client's independent build trailer.
-	codexCLIVersion = "0.169.0"
+	codexCLIVersion = "0.177.1"
 	// Codex 限额快照仅用于后台展示/诊断，不需要每个成功请求都立即落库。
 	openAICodexSnapshotPersistMinInterval = 30 * time.Second
 	// 配额自动暂停时，超过该时长仍未刷新的 used% 快照视为陈旧，不再据此暂停账号。

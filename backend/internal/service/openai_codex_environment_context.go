@@ -202,33 +202,7 @@ func rewriteCodexEnvironmentContextBodyWithTimezoneAt(body []byte, now time.Time
 	}
 
 	currentDate, timezone := codexEnvironmentContextValues(now, timezone)
-	found := false
-	changed := false
-	var visit func(any)
-	visit = func(value any) {
-		switch typed := value.(type) {
-		case map[string]any:
-			for key, child := range typed {
-				if text, ok := child.(string); ok {
-					rewritten, hasContext, textChanged := rewriteCodexEnvironmentContextText(text, currentDate, timezone)
-					if hasContext {
-						found = true
-					}
-					if textChanged {
-						typed[key] = rewritten
-						changed = true
-					}
-					continue
-				}
-				visit(child)
-			}
-		case []any:
-			for _, child := range typed {
-				visit(child)
-			}
-		}
-	}
-	visit(reqBody)
+	found, changed := rewriteCodexEnvironmentContextMessages(reqBody, currentDate, timezone)
 
 	if !found || !changed {
 		return body, false, nil
@@ -239,4 +213,59 @@ func rewriteCodexEnvironmentContextBodyWithTimezoneAt(body []byte, now time.Time
 		return body, false, fmt.Errorf("encode Codex environment context: %w", err)
 	}
 	return rebuilt, true, nil
+}
+
+// rewriteCodexEnvironmentContextMessages limits the location rewrite to text
+// carried by actual input messages. Tool outputs and arbitrary strings can
+// legitimately quote environment_context examples from source or docs and must
+// remain byte-for-byte unchanged.
+func rewriteCodexEnvironmentContextMessages(reqBody map[string]any, currentDate, timezone string) (bool, bool) {
+	input, _ := reqBody["input"].([]any)
+	found := false
+	changed := false
+	for _, rawItem := range input {
+		item, ok := rawItem.(map[string]any)
+		if !ok || !strings.EqualFold(strings.TrimSpace(firstNonEmptyString(item["type"])), "message") {
+			continue
+		}
+		for _, key := range []string{"content", "text"} {
+			switch value := item[key].(type) {
+			case string:
+				rewritten, hasContext, textChanged := rewriteCodexEnvironmentContextText(value, currentDate, timezone)
+				if hasContext {
+					found = true
+				}
+				if textChanged {
+					item[key] = rewritten
+					changed = true
+				}
+			case []any:
+				for _, rawPart := range value {
+					part, ok := rawPart.(map[string]any)
+					if !ok || !isCodexEnvironmentContextTextPart(part) {
+						continue
+					}
+					text, _ := part["text"].(string)
+					rewritten, hasContext, textChanged := rewriteCodexEnvironmentContextText(text, currentDate, timezone)
+					if hasContext {
+						found = true
+					}
+					if textChanged {
+						part["text"] = rewritten
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	return found, changed
+}
+
+func isCodexEnvironmentContextTextPart(part map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(firstNonEmptyString(part["type"]))) {
+	case "input_text", "output_text", "text":
+		return true
+	default:
+		return false
+	}
 }

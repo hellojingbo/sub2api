@@ -43,10 +43,12 @@ var codexRootKeyOrder = []string{
 	"stream_options",
 	"include",
 	"prompt_cache_key",
+	"prompt_cache_options",
 	"text",
 	"generate",
 	"client_metadata",
 	"access_programs",
+	"request_country",
 }
 
 // codexClientMetadataKeyOrder follows ResponsesMetadata::client_metadata's

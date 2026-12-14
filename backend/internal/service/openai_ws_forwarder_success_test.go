@@ -886,10 +886,10 @@ func TestOpenAIGatewayService_Forward_WSv2_OAuthOriginatorCompatibility(t *testi
 		wantOrigin string
 	}{
 		{
-			name:       "official desktop ua",
+			name:       "incomplete desktop ua uses cli fallback",
 			userAgent:  "Codex Desktop/1.2.3",
-			wantUA:     codexWindowsDesktopUserAgent,
-			wantOrigin: codexWindowsDesktopOriginator,
+			wantUA:     codexCLIUserAgent,
+			wantOrigin: openai.CodexDefaultOriginator,
 		},
 		{
 			name:       "mismatched originator",
@@ -1174,7 +1174,7 @@ func TestOpenAIGatewayService_Forward_WSv2_CodexFingerprintHandshakeBodyParityAn
 	seed, ok := codexFingerprintSeed(account.Extra)
 	require.True(t, ok)
 	wantInstall := resolveConvergedInstallationID(account, seed)
-	wantSession := resolveConvergedSessionID(seed)
+	wantSession := resolveConvergedSessionID(seed, "header-session")
 	wantThread := resolveConvergedThreadID(seed, "header-session")
 	payloadJSON := requestToJSONString(captureConn.lastWrite)
 
@@ -1939,6 +1939,7 @@ func TestOpenAIGatewayService_Forward_WSv2ReadTimeoutAppliesPerRead(t *testing.T
 type openAIWSCaptureDialer struct {
 	mu          sync.Mutex
 	conn        *openAIWSCaptureConn
+	newConn     func() *openAIWSCaptureConn
 	lastHeaders http.Header
 	handshake   http.Header
 	dialCount   int
@@ -1957,8 +1958,12 @@ func (d *openAIWSCaptureDialer) Dial(
 	d.lastHeaders = cloneHeader(headers)
 	d.dialCount++
 	respHeaders := cloneHeader(d.handshake)
+	conn := d.conn
+	if d.newConn != nil {
+		conn = d.newConn()
+	}
 	d.mu.Unlock()
-	return d.conn, 0, respHeaders, nil
+	return conn, 0, respHeaders, nil
 }
 
 func (d *openAIWSCaptureDialer) DialCount() int {

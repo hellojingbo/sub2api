@@ -23,15 +23,6 @@ const (
 
 const (
 	codexWindowsCLIUserAgentSuffix = " (Windows 10.0.26200; x86_64) WindowsTerminal"
-	// Observed Codex Desktop 0.169.0-alpha.11.1 on Windows. The desktop app has
-	// a different release train and a `(Codex Desktop; build)` UA trailer, so it
-	// must not be rebuilt from the CLI version.
-	codexWindowsDesktopUserAgent = "Codex Desktop/0.169.0-alpha.11.1 (Windows 10.0.26200; x86_64) unknown (Codex Desktop; 26.1111.21308)"
-)
-
-const (
-	codexWindowsDesktopOriginator = "Codex Desktop"
-	codexWindowsDesktopVersion    = "0.169.0-alpha.11.1"
 )
 
 type codexClientProfile struct {
@@ -47,12 +38,7 @@ type codexClientProfile struct {
 }
 
 type codexClientProfileMetadata struct {
-	ClientType      string                     `json:"client_type"`
-	WorkspaceKind   string                     `json:"workspace_kind"`
-	Source          string                     `json:"source"`
-	Model           string                     `json:"model"`
-	ReasoningEffort string                     `json:"reasoning_effort"`
-	Workspaces      map[string]json.RawMessage `json:"workspaces"`
+	Workspaces map[string]json.RawMessage `json:"workspaces"`
 }
 
 // resolveCodexClientProfile selects the outbound persona for a native HTTP
@@ -95,12 +81,10 @@ func isCodexOfficialClientForRequest(c *gin.Context, body []byte) bool {
 		return false
 	}
 	userAgent := ""
-	originator := ""
 	if c != nil && c.Request != nil {
 		userAgent = c.GetHeader("User-Agent")
-		originator = c.GetHeader("originator")
 	}
-	return detectCodexClientProfileKind(userAgent, originator, metadata) != codexClientProfileUbuntuCLI
+	return detectCodexClientProfileKind(userAgent, metadata) != codexClientProfileUbuntuCLI
 }
 
 // resolveCodexClientProfileFromTurnMetadata is the WebSocket equivalent. The
@@ -123,7 +107,7 @@ func resolveCodexClientProfileWithMetadata(c *gin.Context, metadataRaw string) c
 	if profile, ok := codexClientProfileFromUserAgent(userAgent); ok {
 		return profile
 	}
-	profile := codexClientProfileForKind(detectCodexClientProfileKind(userAgent, originator, metadataRaw))
+	profile := codexClientProfileForKind(detectCodexClientProfileKind(userAgent, metadataRaw))
 	// TUI and exec register their own clientInfo.name during initialization.
 	// Recover that identity when a proxy omitted the complete UA; unknown
 	// clients still use the library's codex_cli_rs fallback.
@@ -174,27 +158,16 @@ func codexClientProfileFromUserAgent(userAgent string) (codexClientProfile, bool
 	return codexClientProfile{kind: kind, originator: originator, userAgent: ua, version: version}, true
 }
 
-func detectCodexClientProfileKind(userAgent, originator, metadataRaw string) codexClientProfileKind {
+func detectCodexClientProfileKind(userAgent, metadataRaw string) codexClientProfileKind {
 	if profile, ok := codexClientProfileFromUserAgent(userAgent); ok {
 		return profile.kind
 	}
 	ua := strings.ToLower(strings.TrimSpace(userAgent))
-	origin := strings.ToLower(strings.TrimSpace(originator))
 	metadata := parseCodexClientProfileMetadata(metadataRaw)
 
-	// Metadata identifies the fallback client when no complete official UA is
-	// available. Workspace paths describe the execution host, which can differ
-	// from the UI's OS, so they must not override a valid client UA.
-	if strings.Contains(strings.ToLower(metadata.ClientType), "desktop") {
-		return codexClientProfileWindowsDesktop
-	}
-	desktop := strings.HasPrefix(ua, "codex desktop/") ||
-		strings.Contains(ua, "(codex desktop;") ||
-		origin == "codex desktop" ||
-		origin == "codex_chatgpt_desktop"
-	if desktop {
-		return codexClientProfileWindowsDesktop
-	}
+	// Desktop metadata and originator do not carry the app build needed for a
+	// self-consistent Desktop UA. Only a complete Desktop UA is preserved; an
+	// incomplete identity falls back below instead of advertising a stale app.
 	if codexMetadataHasWindowsWorkspace(metadata) {
 		return codexClientProfileWindowsCLI
 	}
@@ -237,13 +210,10 @@ func codexClientProfileForKind(kind codexClientProfileKind) codexClientProfile {
 	}
 	switch kind {
 	case codexClientProfileWindowsDesktop:
-		return codexClientProfile{
-			kind:        kind,
-			originator:  codexWindowsDesktopOriginator,
-			userAgent:   codexWindowsDesktopUserAgent,
-			version:     codexWindowsDesktopVersion,
-			sendVersion: false,
-		}
+		// A Desktop engine/build pair cannot be reconstructed from the CLI
+		// version. Treat this as a compatibility fallback instead of emitting a
+		// stale Desktop persona; complete Desktop UAs never reach this branch.
+		return codexClientProfileForKind(codexClientProfileUbuntuCLI)
 	case codexClientProfileWindowsCLI:
 		normalized := NormalizeCodexClientVersion(version)
 		if normalized == "" {

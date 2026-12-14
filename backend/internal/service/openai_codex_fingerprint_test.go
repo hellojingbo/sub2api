@@ -123,6 +123,13 @@ func TestResolveConvergedThreadID_EmptySession(t *testing.T) {
 	assert.Equal(t, "", resolveConvergedThreadID(testCodexFingerprintSeed, ""))
 }
 
+func TestResolveConvergedSessionID_PerClientSession(t *testing.T) {
+	a := resolveConvergedSessionID(testCodexFingerprintSeed, "session-aaa")
+	b := resolveConvergedSessionID(testCodexFingerprintSeed, "session-bbb")
+	assert.NotEqual(t, a, b, "different client sessions must not share one converged session id")
+	assert.Equal(t, a, resolveConvergedSessionID(testCodexFingerprintSeed, "session-aaa"))
+}
+
 // --- off 模式：resolveCodexFingerprintIDsFromRequest 返回 nil ---
 
 func TestResolveCodexFingerprintIDsFromRequest_ExplicitOff(t *testing.T) {
@@ -231,7 +238,7 @@ func TestApplyCodexFingerprintHeaders_SessionMode(t *testing.T) {
 	seed, ok := codexFingerprintSeed(account.Extra)
 	require.True(t, ok)
 	convergedInstall := resolveConvergedInstallationID(account, seed)
-	convergedSession := resolveConvergedSessionID(seed)
+	convergedSession := resolveConvergedSessionID(seed, "client-session-aaa")
 	convergedThread := resolveConvergedThreadID(seed, "client-session-aaa")
 
 	assert.Equal(t, convergedInstall, h.Get("x-codex-installation-id"))
@@ -276,7 +283,7 @@ func TestApplyCodexFingerprintHeaders_SessionMode_DifferentClients(t *testing.T)
 	hB.Set("x-codex-turn-metadata", makeTurnMeta())
 	applyCodexFingerprintHeaders(hB, idsB)
 
-	assert.Equal(t, hA.Get("session-id"), hB.Get("session-id"), "session_id 应相同")
+	assert.NotEqual(t, hA.Get("session-id"), hB.Get("session-id"), "不同客户端 session_id 也应不同")
 	assert.NotEqual(t, hA.Get("thread-id"), hB.Get("thread-id"), "不同客户端 thread_id 应不同")
 	assert.NotEqual(t, hA.Get("x-codex-window-id"), hB.Get("x-codex-window-id"), "不同客户端 window_id 应不同")
 	assert.Equal(t, hA.Get("x-codex-installation-id"), hB.Get("x-codex-installation-id"))
@@ -288,10 +295,6 @@ func TestApplyCodexFingerprintHeaders_FullMode(t *testing.T) {
 	account := newTestOAuthAccount(1, map[string]any{
 		codexFingerprintModeExtraKey: "full",
 	})
-	seed, ok := codexFingerprintSeed(account.Extra)
-	require.True(t, ok)
-	convergedSession := resolveConvergedSessionID(seed)
-
 	clientA := http.Header{}
 	clientA.Set("session-id", "client-A")
 	idsA := resolveCodexFingerprintIDsFromRequest(account, clientA)
@@ -306,9 +309,9 @@ func TestApplyCodexFingerprintHeaders_FullMode(t *testing.T) {
 	hB.Set("x-codex-turn-metadata", `{"installation_id":"x","session_id":"x","thread_id":"x","turn_id":"x","window_id":"x:0"}`)
 	applyCodexFingerprintHeaders(hB, idsB)
 
-	assert.Equal(t, hA.Get("thread-id"), hB.Get("thread-id"), "full 模式 thread_id 应相同")
-	assert.Equal(t, convergedSession, hA.Get("thread-id"), "full 模式 thread_id 应等于 session_id")
-	assert.Equal(t, hA.Get("x-codex-window-id"), hB.Get("x-codex-window-id"), "full 模式 window_id 应相同")
+	assert.NotEqual(t, hA.Get("thread-id"), hB.Get("thread-id"), "full 模式仍应为不同客户端保留不同 thread")
+	assert.Equal(t, hA.Get("session-id"), hA.Get("thread-id"), "full 模式 thread_id 应等于 session_id")
+	assert.NotEqual(t, hA.Get("x-codex-window-id"), hB.Get("x-codex-window-id"), "full 模式 window_id 应随客户端 session 变化")
 }
 
 // --- H1 修复验证：头和体的 turn_id 一致性 ---
@@ -471,7 +474,7 @@ func TestApplyCodexFingerprintClientMetadata_SessionMode(t *testing.T) {
 	seed, ok := codexFingerprintSeed(account.Extra)
 	require.True(t, ok)
 	convergedInstall := resolveConvergedInstallationID(account, seed)
-	convergedSession := resolveConvergedSessionID(seed)
+	convergedSession := resolveConvergedSessionID(seed, "client-session-aaa")
 	convergedThread := resolveConvergedThreadID(seed, "client-session-aaa")
 
 	assert.Equal(t, convergedInstall, cm["x-codex-installation-id"])
@@ -513,7 +516,7 @@ func TestApplyCodexFingerprintClientMetadata_FullMode(t *testing.T) {
 	require.True(t, ok)
 	seed, ok := codexFingerprintSeed(account.Extra)
 	require.True(t, ok)
-	convergedSession := resolveConvergedSessionID(seed)
+	convergedSession := resolveConvergedSessionID(seed, "any-client")
 
 	assert.Equal(t, convergedSession, cm["session_id"])
 	assert.Equal(t, convergedSession, cm["thread_id"], "full 模式 thread_id 应等于 session_id")
