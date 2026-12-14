@@ -1,5 +1,18 @@
 # Fork 上游同步记录
 
+## v0.2.29
+
+- 完整合入上游 `v0.2.29`（`b0d97176144fddc6e860a011bb43e10397650165`），覆盖从 fork 基线 `v0.2.26` 之后新增的 348 个提交；相对 `v0.2.26` 共 627 个文件变化。fork 版本更新为 `0.2.29-dev`，Go 工具链跟随上游升级到 1.27.5。
+- 接入 v0.2.27-v0.2.29 的正式功能与修复，包括 GPT-6.3 Astra、API Key 中转 `default` 档位计费策略、按窗口自动重置额度、Codex 模型目录 fallback/ETag、上游出字前连接重置重试、WS 历史与续链恢复、安全审查详情客户端脱敏、Codex zstd、上游 gzip、Ollama Cloud 正式平台及跨平台账号池等。
+- 迁移目录与上游 `v0.2.29` 完全一致；相对 `v0.2.26` 新增 `243_ollama_cloud_channel_monitor_provider.sql`。
+- 合入时保留 fork 的原生 Codex HTTP/WS 身份与完整 TUI/exec/Desktop UA、账号作用域和 UUIDv7 会话/线程关系、按客户端 session 的指纹收敛、代理地区时间上下文、原生 item/call ID 回放、`ctco_` 输出 ID、原生请求不注入默认 instructions、Codex 流式协商头与 zstd、手动 Redis 请求采集及上游容量错误兼容门控。
+- 冲突合成重点：
+  - 保留 fork 的“官方原生 Codex 不执行通用 item-ID sanitizer”规则，同时采用上游基于已解析 `input` 零拷贝视图的新 sanitizer，兼容路径和生产路径继续清理非法 ID。
+  - 保留 fork 的 `nativeCapacityErrors` 版本门控，客户端错误同时应用上游新增的安全审查 `misalignment` 脱敏。
+  - 保留 fork 的 WebSocket 原始客户端载荷、执行作用域与身份收敛，同时接入上游的后续 turn 窗口继承、previous-response 恢复、HTTP bridge 历史边界与同账号连接重置重试。
+  - ExternalMessage、heartbeat、namespace 和 turn metadata 采用上游最新实现；移除 `sub2api-codex-*` 明文请求标记，并继续使用按客户端 session 隔离的 UUIDv7。
+- 验证：Go 1.27.5 的 `cmd/server`、`internal/service`、`internal/handler` 全量测试通过；后端所有包测试中仅保留已有 Windows 环境限制（symlink 与缺少 `sh`），并行长租约计时用例外另行连续 3 次通过。前端 397 个测试文件、3,359 项测试通过，i18n、`vue-tsc`、ESLint 和 Vite 生产构建通过。本次未部署生产。
+
 ## 2026-12-12：Codex 0.177.1 协议收敛与反识别加固
 
 - 对照官方 `openai/codex` 稳定版 `rust-v0.177.1`（`68bee04c62461278e97c4b88a9b04770aaa8539b`）复核原生 Responses 请求结构。字段顺序补齐 `prompt_cache_options` 与 `request_country`，原生 HTTP/WS 仍不发送 legacy `Version` 头。

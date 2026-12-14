@@ -132,7 +132,7 @@ func TestCodexStreamCapacityErrorPreservesEventAndDrainsUsage(t *testing.T) {
 				svc.httpUpstream = &httpUpstreamRecorder{resp: resp}
 				frame := []byte(`{"type":"response.create","model":"gpt-5.2","input":"hi"}`)
 				var messages []string
-				result, err := svc.proxyOpenAIWSHTTPBridgeTurn(c.Request.Context(), c, account, "local", frame, len(frame), "gpt-5.2", "", "", "", "", 2, func(payload []byte) error {
+				result, err := svc.proxyOpenAIWSHTTPBridgeTurn(c.Request.Context(), c, account, "local", frame, len(frame), "gpt-5.2", "", "", "", "", 2, nil, func(payload []byte) error {
 					messages = append(messages, string(payload))
 					return nil
 				})

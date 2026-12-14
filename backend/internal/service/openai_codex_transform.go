@@ -13,6 +13,7 @@ import (
 )
 
 var codexModelMap = map[string]string{
+	"gpt-6.3-astra":        "gpt-6.3-astra",
 	"gpt-6.2-sol":          "gpt-6.2-sol",
 	"gpt-6.2-astra":        "gpt-6.2-astra",
 	"gpt-6.1-terra":        "gpt-6.1-terra",
@@ -69,6 +70,7 @@ var codexVersionModelPrefixes = []struct {
 	target string
 }{
 	{prefix: "gpt-6.1-terra", target: "gpt-6.1-terra"},
+	{prefix: "gpt-6.3-astra", target: "gpt-6.3-astra"},
 	{prefix: "gpt-6.2-sol", target: "gpt-6.2-sol"},
 	{prefix: "gpt-6.2-astra", target: "gpt-6.2-astra"},
 	{prefix: "gpt-6.1-sol", target: "gpt-6.1-sol"},
@@ -1251,6 +1253,9 @@ func normalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any) bool {
 
 func normalizeOpenAIModelForUpstream(account *Account, model string) string {
 	if account == nil || account.UsesOpenAICodexProtocol() {
+		if openai.GPT63ModelID(model) != "" {
+			return NormalizeOpenAICompatRequestedModel(model)
+		}
 		return normalizeCodexModel(model)
 	}
 	model = strings.TrimSpace(model)
@@ -1828,21 +1833,23 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 			copied = true
 		}
 
-		if isCodexToolCallItemType(typ) && !isCodexExternalMessageOutputMap(m, typ) {
-			callID, ok := m["call_id"].(string)
-			if !ok || strings.TrimSpace(callID) == "" {
-				if id, ok := m["id"].(string); ok && strings.TrimSpace(id) != "" {
-					callID = id
-					ensureCopy()
-					newItem["call_id"] = callID
+		if isCodexToolCallItemType(typ) {
+			if !isCodexExternalMessageOutputMap(m, typ) {
+				callID, ok := m["call_id"].(string)
+				if !ok || strings.TrimSpace(callID) == "" {
+					if id, ok := m["id"].(string); ok && strings.TrimSpace(id) != "" {
+						callID = id
+						ensureCopy()
+						newItem["call_id"] = callID
+					}
 				}
-			}
 
-			if callID != "" {
-				fixedCallID := fixCallIDPrefix(callID)
-				if fixedCallID != callID {
-					ensureCopy()
-					newItem["call_id"] = fixedCallID
+				if callID != "" {
+					fixedCallID := fixCallIDPrefix(callID)
+					if fixedCallID != callID {
+						ensureCopy()
+						newItem["call_id"] = fixedCallID
+					}
 				}
 			}
 		}
@@ -1891,16 +1898,16 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 	return filtered
 }
 
-// isCodexExternalMessageOutputMap identifies Codex standalone ExternalMessage
-// items. They carry a name and usually a namespace, but intentionally have no
-// call_id. Promoting their id would fabricate a correlation that the official
-// client never sent.
+// isCodexExternalMessageOutputMap 识别 Codex ExternalMessage 形态的 standalone
+// function_call_output（无 call_id 或空白 call_id，且带有非空字符串 name）。
+// 这类项不是工具调用回执，不能把其 id 提升为 call_id，否则 OAuth 路径的孤儿清理会把它静默丢弃，
+// WSv2 路径也会因伪造出无对应 function_call 的 call_id 触发上游 400。
 func isCodexExternalMessageOutputMap(item map[string]any, typ string) bool {
 	if !strings.EqualFold(strings.TrimSpace(typ), "function_call_output") {
 		return false
 	}
-	if callIDValue, exists := item["call_id"]; exists {
-		callID, ok := callIDValue.(string)
+	if callIDVal, exists := item["call_id"]; exists {
+		callID, ok := callIDVal.(string)
 		if !ok || strings.TrimSpace(callID) != "" {
 			return false
 		}

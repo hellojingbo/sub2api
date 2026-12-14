@@ -164,14 +164,15 @@ var openAIResponsesToolCallItemTypes = map[string]bool{
 	"mcp_tool_call":    true,
 }
 
-func isOpenAIResponsesToolCallItemType(itemType string) bool {
-	return openAIResponsesToolCallItemTypes[strings.ToLower(strings.TrimSpace(itemType))]
-}
-
-// shouldKeepOpenAIResponsesExternalMessageNamespaces preserves namespace on
-// Codex standalone function_call_output items. These ExternalMessage items use
-// name + namespace instead of call_id and must round-trip unchanged on native
-// OAuth/API-key forwarding that has not flattened the namespace declarations.
+// shouldKeepOpenAIResponsesExternalMessageNamespaces 判定清理 input 残留 namespace 时
+// 是否保留 Codex ExternalMessage（无 call_id、带 name 与 namespace 的 function_call_output）
+// 上的 namespace。
+//
+// Codex 0.167+ 使用此类 standalone function_call_output 传递外部上下文（如 agent.*、
+// codex_app.automation_update 等）。非 compact 且未开启摊平的 OAuth / API Key 转发
+// 若把该字段剥离，兼容 Codex 协议的上游会将其误判为 "named result without namespace"
+// 并直接 400；而标准 Responses API 本身同样会拒绝无 call_id 的 function_call_output，
+// 因此在非 compact、非摊平路径上保留该字段不会增加回归风险。
 func shouldKeepOpenAIResponsesExternalMessageNamespaces(
 	account *Account,
 	transport OpenAIUpstreamTransport,
@@ -190,51 +191,56 @@ func shouldKeepOpenAIResponsesExternalMessageNamespaces(
 	return !shouldFlattenOpenAIResponsesNamespaces(account, transport, passthroughEnabled, compactPath)
 }
 
-// isCodexExternalMessageOutputItem validates the standalone ExternalMessage
-// shape in one pass. Duplicate or non-string identity fields are rejected so
-// gjson's first-key view cannot disagree with the upstream last-key semantics.
+func isOpenAIResponsesToolCallItemType(itemType string) bool {
+	return openAIResponsesToolCallItemTypes[strings.ToLower(strings.TrimSpace(itemType))]
+}
+
+// isCodexExternalMessageOutputItem 识别 Codex ExternalMessage 形态的 standalone
+// function_call_output（缺失或空白 call_id，且同时带有非空字符串 name 与 namespace）。
+// 单次遍历 item 同时校验重复键：任意关键字段（type/call_id/name/namespace）重复或类型非字符串
+// 一律返回 false，避免 gjson 首键语义与上游尾键语义不一致导致走私。
 func isCodexExternalMessageOutputItem(item gjson.Result) bool {
 	if !item.IsObject() {
 		return false
 	}
 	var (
-		typeCount, callIDCount, nameCount, namespaceCount int
-		validType, validName, validNamespace              bool
-		invalidCallID                                     bool
+		typeCount, callIDCount, nameCount, nsCount int
+		validType, validName, validNS              bool
+		invalidCallID                              bool
 	)
-	item.ForEach(func(key, value gjson.Result) bool {
+	item.ForEach(func(key, val gjson.Result) bool {
 		switch key.String() {
 		case "type":
 			typeCount++
-			if typeCount > 1 || value.Type != gjson.String {
+			if typeCount > 1 || val.Type != gjson.String {
 				return false
 			}
-			validType = strings.EqualFold(strings.TrimSpace(value.String()), "function_call_output")
+			validType = strings.EqualFold(strings.TrimSpace(val.String()), "function_call_output")
 		case "call_id":
 			callIDCount++
-			if callIDCount > 1 || value.Type != gjson.String || strings.TrimSpace(value.String()) != "" {
+			if callIDCount > 1 || val.Type != gjson.String || strings.TrimSpace(val.String()) != "" {
 				invalidCallID = true
 				return false
 			}
 		case "name":
 			nameCount++
-			if nameCount > 1 || value.Type != gjson.String {
+			if nameCount > 1 || val.Type != gjson.String {
 				return false
 			}
-			validName = strings.TrimSpace(value.String()) != ""
+			validName = strings.TrimSpace(val.String()) != ""
 		case "namespace":
-			namespaceCount++
-			if namespaceCount > 1 || value.Type != gjson.String {
+			nsCount++
+			if nsCount > 1 || val.Type != gjson.String {
 				return false
 			}
-			validNamespace = strings.TrimSpace(value.String()) != ""
+			validNS = strings.TrimSpace(val.String()) != ""
 		}
 		return true
 	})
 	return typeCount == 1 && validType &&
 		callIDCount <= 1 && !invalidCallID &&
 		nameCount == 1 && validName &&
-		namespaceCount == 1 && validNamespace
+		nsCount == 1 && validNS
 }
 
 func flattenOpenAIResponsesNamespaces(c *gin.Context, body []byte) ([]byte, error) {
@@ -260,6 +266,11 @@ func flattenOpenAIResponsesNamespaces(c *gin.Context, body []byte) ([]byte, erro
 	return rebuilt, nil
 }
 
+type openAIResponsesInputNamespaceStripOptions struct {
+	keepToolCallNamespaces        bool
+	keepExternalMessageNamespaces bool
+}
+
 // stripOpenAIResponsesInputNamespaces removes namespace only from direct input
 // array items. Namespace declarations and nested namespace fields are left
 // untouched. Rebuilding the input array once keeps this linear for long
@@ -276,11 +287,6 @@ func stripOpenAIResponsesInputNamespaces(body []byte, keepToolCallNamespaces boo
 	return stripOpenAIResponsesInputNamespacesWithOptions(body, openAIResponsesInputNamespaceStripOptions{
 		keepToolCallNamespaces: keepToolCallNamespaces,
 	})
-}
-
-type openAIResponsesInputNamespaceStripOptions struct {
-	keepToolCallNamespaces        bool
-	keepExternalMessageNamespaces bool
 }
 
 func stripOpenAIResponsesInputNamespacesWithOptions(body []byte, opts openAIResponsesInputNamespaceStripOptions) ([]byte, error) {
