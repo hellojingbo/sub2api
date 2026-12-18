@@ -1,5 +1,13 @@
 # Fork 上游同步记录
 
+## v0.2.30
+
+- 合入上游 `v0.2.30`（`bbdd6de93857a7c3c1a678488f9a963ba4406896`，标签提交），保留 fork 在 `7b0e2d0cb` 之前的原生 Codex 请求身份、账号隔离、UUIDv7 会话关系、请求采集和兼容处理。
+- 纳入上游 video_read 服务端桥接、逐轮用量/并发修复、Responses 输入 effort 识别、WebSocket `additional_tools` 声明 ID 保护、非流式断开排空及相关前后端修复。该标签相对 `v0.2.29` 没有新增数据库迁移。
+- 冲突适配保留本地 `gateway-request-audit` 及 Codex 原生请求设计。默认指令逻辑采用上游对 GPT-6.2/6.3 的可缓存 developer 前缀，同时官方 Codex 请求继续跳过合成默认指令并保留合法工具/项目 ID。上游 CLI 兼容版本升级为 `0.177.3`，客户端 persona、代理时区和 session/thread 收敛策略继续由 fork 实现。
+- `deploy/docker-compose*.yml` 固定设置 `GATEWAY_OPENAI_WS_MODE_ROUTER_V2_ENABLED=true`。生产服务器的基础 Compose 也在切换前只增加这一环境项，确保应用重启或界面更新镜像后仍自动开启 `gateway.openai_ws.mode_router_v2_enabled`。
+- 验证范围包括 Go service、config、handler、server/routes 测试，前端 i18n、`vue-tsc` 和 Vite 构建。上游新增缓存默认测试按 fork 的 OAuth prompt-cache 隔离语义校正断言。
+
 ## v0.2.29
 
 - 完整合入上游 `v0.2.29`（`b0d97176144fddc6e860a011bb43e10397650165`），覆盖从 fork 基线 `v0.2.26` 之后新增的 348 个提交；相对 `v0.2.26` 共 627 个文件变化。fork 版本更新为 `0.2.29-dev`，Go 工具链跟随上游升级到 1.27.5。

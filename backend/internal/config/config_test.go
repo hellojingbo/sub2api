@@ -741,6 +741,15 @@ func TestLoadOpenAIWSForceHTTPFromEnv(t *testing.T) {
 	require.True(t, cfg.Gateway.OpenAIWS.ForceHTTP)
 }
 
+func TestLoadOpenAIWSModeRouterV2FromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_OPENAI_WS_MODE_ROUTER_V2_ENABLED", "true")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Gateway.OpenAIWS.ModeRouterV2Enabled)
+}
+
 func TestLoadDefaultOpenAICompactModel(t *testing.T) {
 	resetViperWithJWTSecret(t)
 
